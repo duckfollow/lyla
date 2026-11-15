@@ -1,4 +1,50 @@
-# LYLA Assistant
+# LYLA Music
+
+A personal iPhone music-video library with a paper-and-ink interface, a hand-drawn LYLA mascot, and vinyl or cassette artwork that moves while the video plays.
+
+| Screen | What you can do |
+| --- | --- |
+| Home | Open Search. |
+| Search | Search music videos in LYLA with a connected Google account. |
+| Library | Reopen favorites and playlists. Tap + to create a playlist or swipe left to remove an item. |
+| Now Playing | Use YouTube’s video controls, pick Vinyl or Cassette, favorite a video, or add it to a playlist. |
+
+## Run on an iPhone or Simulator
+
+1. Open [LYLA-Music.xcodeproj](LYLA-Music.xcodeproj) in Xcode 16 or later.
+2. Select the **LYLA Music** scheme and an iPhone running iOS 17 or later.
+3. For a physical iPhone, select your team under **Signing & Capabilities**. Change the bundle identifier if your team needs a unique one.
+4. Press **Run**, then connect a YouTube account using the steps below.
+
+## Find and open a video
+
+After connecting your Google account, enter a song or artist and tap **Search in LYLA**. Tap a result to start a queue from that position. In-app search uses the YouTube Data API and the Google project's search quota.
+
+SwiftData keeps favorites and playlist order locally using video IDs.
+
+## Connect a YouTube account
+
+Search and YouTube playlists use Google Sign-In with an iOS OAuth client ID. Each user signs in and grants read access. No Google API key is required.
+
+1. Create a Google Cloud project and enable [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com).
+2. Configure [Google Auth Platform](https://console.cloud.google.com/auth/overview). If your OAuth app is in testing, add your Google account under **Audience → Test users**. Configure the read-only YouTube scope, `https://www.googleapis.com/auth/youtube.readonly`, under **Data Access**.
+3. Under **Clients**, create an **iOS** OAuth client with the bundle identifier from the **LYLA Music** target. The default is `com.tankps.lylamusic`.
+4. In [LYLA-Music-Info.plist](LYLA-Music-Info.plist), set `GIDClientID` to the client ID. Replace the placeholder under `CFBundleURLSchemes` with the reversed client ID. For example, `123-example.apps.googleusercontent.com` becomes `com.googleusercontent.apps.123-example`.
+5. Build and run, then open **Library → YouTube playlists → Sign in with Google**. Choose a playlist and tap a video to open Now Playing.
+
+This integration lists playlists available through YouTube Data API. [Google Sign-In iOS setup](https://developers.google.com/identity/sign-in/ios/start-integrating)
+
+## YouTube playback
+
+Open a local or YouTube playlist and tap **Open playlist queue**, or tap a track to start the queue at that position. You can also open a queue by tapping a favorite. In Now Playing, use **Previous**, **Next**, or **Queue** to select a video. Use **Shuffle** to reorder the queue and **Repeat** to loop one video or the whole queue. Now Playing pins the full-width YouTube player at the top. Below it, switch between **Vinyl** and **Cassette** artwork without interrupting playback. Use the large **Play / Pause** button under the track title or the controls in the YouTube player. The first video waits for you to tap Play. Queue transitions try to start the next video once the player is visible. If the web player blocks autoplay, tap its Play button.
+
+The official [YouTube IFrame Player](https://developers.google.com/youtube/iframe_api_reference) is visible in Now Playing, with native YouTube controls. LYLA unloads the player when you close Now Playing or leave the active app. Playback availability depends on the video and YouTube. Use **Open in YouTube** if a video cannot be embedded. The app has no audio extraction, background playback, downloads, or hidden video mode.
+
+See the [MVP implementation prompt and acceptance checks](MUSIC-MVP.md).
+
+---
+
+## LYLA Assistant
 
 โปรเจกต์ผู้ช่วย AI ส่วนตัวที่ได้แรงบันดาลใจจาก LYLA ใน Spider-Verse
 
