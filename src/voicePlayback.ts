@@ -1,23 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
-import { speechSegments } from "./speechSegments";
+import { thaiSpeech } from "./thaiSpeech";
 
 type Playback = {
   context: AudioContext | null;
+  address: string;
+  model: string;
   onPlaying: (playing: boolean) => void;
   onBlink: () => void;
   onWaveform: (samples: Uint8Array | null) => void;
 };
 
 export async function playVoice(text: string, playback: Playback, clips?: Map<string, ArrayBuffer>) {
-  for (const clip of speechSegments(text)) {
-    const key = `${clip.voice}:${clip.text}`;
-    let wav = clips?.get(key);
-    if (!wav) {
-      wav = await invoke<ArrayBuffer>(clip.voice, { text: clip.text });
-      clips?.set(key, wav);
-    }
-    await playAudio(wav, playback);
+  const key = JSON.stringify([playback.address, playback.model, text]);
+  let wav = clips?.get(key);
+  if (!wav) {
+    const spoken = await thaiSpeech(text, playback.address, playback.model);
+    wav = await invoke<ArrayBuffer>("vachana_audio", { text: spoken });
+    clips?.set(key, wav);
   }
+  await playAudio(wav, playback);
 }
 
 async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWaveform }: Playback) {

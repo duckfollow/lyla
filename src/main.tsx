@@ -93,6 +93,8 @@ function App() {
     }
     return {
       context: audioContext.current,
+      address,
+      model,
       onPlaying: setPlaying,
       onBlink: () => eyes.current?.animate(
         [{ transform: "scaleY(1)" }, { transform: "scaleY(.13)", offset: .42 }, { transform: "scaleY(1)" }],

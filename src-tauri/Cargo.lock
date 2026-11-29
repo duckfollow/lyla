@@ -2013,6 +2013,7 @@ dependencies = [
  "objc2-av-foundation",
  "reqwest",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",

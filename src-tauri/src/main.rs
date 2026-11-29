@@ -179,67 +179,65 @@ async fn vachana_audio(
     Ok(tauri::ipc::Response::new(output.stdout))
 }
 
-#[derive(Serialize)]
-struct PhononSpeech<'a> {
-    model: &'static str,
-    voice: &'static str,
-    response_format: &'static str,
-    input: &'a str,
+#[derive(Deserialize)]
+struct ThaiReadings {
+    readings: Vec<String>,
 }
 
 #[tauri::command]
-async fn phonon_audio(
+async fn thai_pronunciations(
     client: tauri::State<'_, Client>,
-    text: String,
-) -> Result<tauri::ipc::Response, String> {
-    let input = text.trim();
-    if input.is_empty() || input.chars().count() > 4096 {
-        return Err("ข้อความอยู่นอกช่วงความยาวที่ Phonon รองรับ".into());
+    address: String,
+    model: String,
+    phrases: Vec<String>,
+) -> Result<Vec<String>, String> {
+    if phrases.is_empty() {
+        return Ok(Vec::new());
     }
 
-    let pcm = client
-        .post("http://127.0.0.1:11434/v1/audio/speech")
-        .timeout(Duration::from_secs(30))
-        .json(&PhononSpeech {
-            model: "phonon",
-            voice: "Zoey",
-            response_format: "pcm",
-            input,
-        })
+    let input = serde_json::to_string(&phrases).map_err(|_| "เตรียมข้อความสำหรับถอดเสียงอ่านไม่ได้")?;
+    let request = serde_json::json!({
+        "model": model.trim(),
+        "stream": false,
+        "options": {"temperature": 0},
+        "format": {
+            "type": "object",
+            "properties": {"readings": {"type": "array", "items": {"type": "string"}, "minItems": phrases.len(), "maxItems": phrases.len()}},
+            "required": ["readings"]
+        },
+        "messages": [
+            {"role": "system", "content": "Transcribe each English string as it sounds using Thai script. Do not translate meaning. Keep exactly one Thai reading for each input string in the same order. Example: [Hello world, GitHub, ready when you are] becomes readings [เฮลโล เวิลด์, กิตฮับ, เรดดี เว็น ยู อาร์]. Output only the JSON object with key readings."},
+            {"role": "user", "content": input}
+        ]
+    });
+
+    let response = client
+        .post(endpoint(&address, "chat")?)
+        .timeout(Duration::from_secs(35))
+        .json(&request)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| {
-            if error.status() == Some(reqwest::StatusCode::NOT_FOUND) {
-                "ไม่พบ Phonon ใน Ollama ลองรัน ollama pull phonon".into()
-            } else {
-                ollama_error(error)
-            }
-        })?
-        .bytes()
+        .map_err(ollama_error)?
+        .json::<ChatResponse>()
         .await
         .map_err(ollama_error)?;
-
-    // Ollama returns mono 16-bit PCM at 24 kHz. WebKit expects a WAV container.
-    let size = u32::try_from(pcm.len()).map_err(|_| "ไฟล์เสียง Phonon ใหญ่เกินไป")?;
-    if size == 0 || size % 2 != 0 || size > u32::MAX - 36 {
-        return Err("ข้อมูลเสียงจาก Phonon ไม่สมบูรณ์".into());
+    let readings = serde_json::from_str::<ThaiReadings>(&response.message.content)
+        .map_err(|_| "Ollama ส่งคำอ่านภาษาไทยในรูปแบบที่ใช้ไม่ได้")?
+        .readings;
+    if readings.len() != phrases.len()
+        || readings.iter().any(|reading| {
+            !reading
+                .chars()
+                .any(|character| ('\u{0E01}'..='\u{0E5B}').contains(&character))
+                || reading.chars().any(|character| {
+                    character.is_alphabetic() && !('\u{0E01}'..='\u{0E5B}').contains(&character)
+                })
+        })
+    {
+        return Err("Ollama ถอดคำอ่านภาษาไทยได้ไม่ครบ ลองใช้โมเดลอื่นในหน้าตั้งค่า".into());
     }
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + size).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&24_000_u32.to_le_bytes());
-    wav.extend_from_slice(&48_000_u32.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&size.to_le_bytes());
-    wav.extend_from_slice(&pcm);
-    Ok(tauri::ipc::Response::new(wav))
+    Ok(readings)
 }
 
 fn main() {
@@ -253,7 +251,7 @@ fn main() {
             list_models,
             ask,
             vachana_audio,
-            phonon_audio,
+            thai_pronunciations,
             transcription::transcribe,
             transcription::microphone_permission
         ])
