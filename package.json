@@ -1,0 +1,26 @@
+{
+  "name": "lyla",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:web": "vite --host 127.0.0.1 --port 1436 --strictPort",
+    "check": "tsc --noEmit",
+    "build:web": "tsc --noEmit && vite build",
+    "build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.12.0",
+    "lucide-react": "^1.84.0",
+    "react": "^19",
+    "react-dom": "^19"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "~5.9.3",
+    "vite": "^6"
+  }
+}

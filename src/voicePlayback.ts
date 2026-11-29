@@ -1,0 +1,94 @@
+import { invoke } from "@tauri-apps/api/core";
+import { speechSegments } from "./speechSegments";
+
+type Playback = {
+  context: AudioContext | null;
+  onPlaying: (playing: boolean) => void;
+  onBlink: () => void;
+  onWaveform: (samples: Uint8Array | null) => void;
+};
+
+export async function playVoice(text: string, playback: Playback, clips?: Map<string, ArrayBuffer>) {
+  for (const clip of speechSegments(text)) {
+    const key = `${clip.voice}:${clip.text}`;
+    let wav = clips?.get(key);
+    if (!wav) {
+      wav = await invoke<ArrayBuffer>(clip.voice, { text: clip.text });
+      clips?.set(key, wav);
+    }
+    await playAudio(wav, playback);
+  }
+}
+
+async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWaveform }: Playback) {
+  const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+  const audio = new Audio();
+  let source: MediaElementAudioSourceNode | undefined;
+  let analyser: AnalyserNode | undefined;
+  let frame: number | undefined;
+  let quietSince: number | undefined;
+  let lastBlink = 0;
+
+  function stopMeter() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    quietSince = undefined;
+    onPlaying(false);
+    onWaveform(null);
+  }
+
+  function startMeter() {
+    onPlaying(true);
+    onWaveform(null);
+    if (!analyser || frame !== undefined || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const meter = analyser;
+    const data = new Uint8Array(meter.fftSize);
+
+    function sample() {
+      meter.getByteTimeDomainData(data);
+      onWaveform(data);
+      const now = audio.currentTime;
+      if (data.some((value) => Math.abs(value - 128) > 5)) {
+        quietSince = undefined;
+      } else {
+        quietSince ??= now;
+        if (now - quietSince >= 0.15 && now - lastBlink >= 2.8 && audio.duration - now > 0.2) {
+          lastBlink = now;
+          quietSince = Infinity; // Blink only once until speech resumes.
+          onBlink();
+        }
+      }
+      frame = requestAnimationFrame(sample);
+    }
+    sample();
+  }
+
+  try {
+    // Direct playback remains available if the WebView has not started its audio context.
+    if (context?.state === "running") {
+      analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      source = context.createMediaElementSource(audio);
+      source.connect(analyser).connect(context.destination);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      audio.addEventListener("playing", startMeter);
+      audio.addEventListener("waiting", stopMeter);
+      audio.addEventListener("pause", stopMeter);
+      audio.addEventListener("ended", () => resolve(), { once: true });
+      audio.addEventListener("error", () => reject(new Error("เล่นเสียงไม่ได้")), { once: true });
+      audio.src = url;
+      void audio.play().catch(reject);
+    });
+  } finally {
+    audio.removeEventListener("playing", startMeter);
+    audio.removeEventListener("waiting", stopMeter);
+    audio.removeEventListener("pause", stopMeter);
+    stopMeter();
+    audio.pause();
+    source?.disconnect();
+    analyser?.disconnect();
+    URL.revokeObjectURL(url);
+  }
+}
