@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { thaiSpeech } from "./thaiSpeech";
+import { smoothVoiceLevel } from "./voiceWaveform";
 
 type Playback = {
   context: AudioContext | null;
@@ -7,7 +8,7 @@ type Playback = {
   model: string;
   onPlaying: (playing: boolean) => void;
   onBlink: () => void;
-  onWaveform: (samples: Uint8Array | null) => void;
+  onWaveform: (level: number | null) => void;
 };
 
 export async function playVoice(text: string, playback: Playback, clips?: Map<string, ArrayBuffer>) {
@@ -40,28 +41,43 @@ async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWave
 
   function startMeter() {
     onPlaying(true);
-    onWaveform(null);
-    if (!analyser || frame !== undefined || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!analyser || frame !== undefined) return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const meter = analyser;
     const data = new Uint8Array(meter.fftSize);
 
-    function sample() {
+    let level = 0;
+    let lastFrame = performance.now();
+    let soundStarted = false;
+
+    function sample(timestamp: number) {
       meter.getByteTimeDomainData(data);
-      onWaveform(data);
+      level = smoothVoiceLevel(data, level, Math.min(50, timestamp - lastFrame));
+      lastFrame = timestamp;
       const now = audio.currentTime;
-      if (data.some((value) => Math.abs(value - 128) > 5)) {
+      const audible = data.some((value) => Math.abs(value - 128) > 5);
+      soundStarted ||= audible;
+      if (soundStarted) {
+        onWaveform(reducedMotion ? 0 : level);
+        if (reducedMotion) {
+          frame = undefined;
+          return;
+        }
+      }
+
+      if (audible) {
         quietSince = undefined;
       } else {
         quietSince ??= now;
         if (now - quietSince >= 0.15 && now - lastBlink >= 2.8 && audio.duration - now > 0.2) {
           lastBlink = now;
           quietSince = Infinity; // Blink only once until speech resumes.
-          onBlink();
+          if (!reducedMotion) onBlink();
         }
       }
       frame = requestAnimationFrame(sample);
     }
-    sample();
+    frame = requestAnimationFrame(sample);
   }
 
   try {
