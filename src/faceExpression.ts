@@ -3,8 +3,6 @@ export function faceExpression(phase: string, answer: string) {
     case "requesting":
     case "recording":
       return "curious";
-    case "searching":
-      return "curious";
     case "thinking":
     case "transcribing":
     case "preparingVoice":

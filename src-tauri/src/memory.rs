@@ -85,6 +85,53 @@ pub fn recent(connection: &Connection) -> Result<Vec<Turn>, String> {
         .map_err(database_error)
 }
 
+pub fn relevant_older_turns(connection: &Connection, question: &str) -> Result<Vec<Turn>, String> {
+    let query: Vec<_> = question
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let fragments: std::collections::HashSet<String> = query
+        .windows(4)
+        .map(|chars| chars.iter().collect())
+        .collect();
+    if fragments.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut statement = connection
+        .prepare("SELECT question, answer FROM turns ORDER BY id DESC LIMIT -1 OFFSET 6")
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(Turn {
+                question: row.get(0)?,
+                answer: row.get(1)?,
+            })
+        })
+        .map_err(database_error)?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let turn = row.map_err(database_error)?;
+        let text = format!("{} {}", turn.question, turn.answer)
+            .to_lowercase()
+            .replace(char::is_whitespace, "");
+        let score = fragments
+            .iter()
+            .filter(|part| text.contains(part.as_str()))
+            .count();
+        if score == 0 {
+            continue;
+        }
+        let position = matches.partition_point(|(existing, _)| *existing >= score);
+        if position < 3 {
+            matches.insert(position, (score, turn));
+            matches.truncate(3);
+        }
+    }
+    Ok(matches.into_iter().map(|(_, turn)| turn).collect())
+}
+
 pub fn history_revision(connection: &Connection) -> Result<i64, String> {
     connection
         .query_row(
@@ -110,11 +157,6 @@ pub fn save_turn(
     tx.execute(
         "INSERT INTO turns(question, answer) VALUES (?1, ?2)",
         params![question, answer],
-    )
-    .map_err(database_error)?;
-    tx.execute(
-        "DELETE FROM turns WHERE id NOT IN (SELECT id FROM turns ORDER BY id DESC LIMIT 6)",
-        [],
     )
     .map_err(database_error)?;
     tx.commit().map_err(database_error)
@@ -172,8 +214,25 @@ pub fn delete_memory(app: AppHandle, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn recent_turn(app: AppHandle) -> Result<Option<Turn>, String> {
-    Ok(recent(&open(&app)?)?.pop())
+pub fn chat_history(app: AppHandle) -> Result<Vec<Turn>, String> {
+    let connection = open(&app)?;
+    read_history(&connection)
+}
+
+fn read_history(connection: &Connection) -> Result<Vec<Turn>, String> {
+    let mut statement = connection
+        .prepare("SELECT question, answer FROM turns ORDER BY id")
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(Turn {
+                question: row.get(0)?,
+                answer: row.get(1)?,
+            })
+        })
+        .map_err(database_error)?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(database_error)
 }
 
 #[tauri::command]
@@ -198,7 +257,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persisted_memory_and_bounded_history_are_independent() {
+    fn persisted_chat_context_and_saved_memory_are_independent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("memory.sqlite3");
         let mut db = open_database(&path).unwrap();
@@ -211,14 +270,21 @@ mod tests {
         drop(db);
 
         let mut db = open_database(&path).unwrap();
+        let history = read_history(&db).unwrap();
+        assert_eq!(history.len(), 8);
+        assert_eq!(history[0].question, "คำถาม 1");
+        assert_eq!(history[7].question, "คำถาม 8");
         let turns = recent(&db).unwrap();
         assert_eq!(turns.len(), 6);
         assert_eq!(turns[0].question, "คำถาม 3");
         assert_eq!(turns[5].question, "คำถาม 8");
+        let older = relevant_older_turns(&db, "คำถาม 1").unwrap();
+        assert_eq!(older[0].question, "คำถาม 1");
         assert_eq!(memories(&db).unwrap().len(), 1);
         clear_turns(&mut db).unwrap();
         save_turn(&mut db, revision, "คำถามเดิม", "คำตอบที่มาช้า").unwrap();
-        assert!(recent(&db).unwrap().is_empty());
+        assert!(read_history(&db).unwrap().is_empty());
+        assert!(relevant_older_turns(&db, "คำถาม 1").unwrap().is_empty());
         assert!(forget(&db, "ฉันชอบคำตอบสั้น ๆ").unwrap());
         assert!(memories(&db).unwrap().is_empty());
     }

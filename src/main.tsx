@@ -2,11 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowUp, AudioLines, BookOpen, CircleAlert, Code2, FileText, Globe, Lightbulb, Mic, MicOff, Plug, RotateCcw, Settings, Sparkles, Square, Volume2, Waves, X, MessageCircle, Ellipsis } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { MemoryDialog, type Turn } from "./MemoryDialog";
+import { MemoryDialog } from "./MemoryDialog";
 import { faceExpression } from "./faceExpression";
 import { neutralThai } from "./neutralThai";
 import { playVoice } from "./voicePlayback";
-import { drawVoiceWaveform } from "./voiceWaveform";
 import { useMicrophone } from "./useMicrophone";
 import "./style.css";
 
@@ -26,7 +25,7 @@ const phaseDisplay = {
   recording: { label: "กำลังฟัง…", icon: Mic },
   transcribing: { label: "กำลังถอดเสียง…", icon: FileText },
   thinking: { label: "กำลังคิด…", icon: Ellipsis },
-  searching: { label: "กำลังค้นข้อมูลภายนอก…", icon: Globe },
+  searching: { label: "กำลังค้นข้อมูลภายนอก…", icon: Ellipsis },
   preparingVoice: { label: "กำลังสร้างเสียง…", icon: Waves },
   speaking: { label: "กำลังอ่านคำตอบ…", icon: AudioLines },
   ready: { label: "พร้อมคุย", icon: MessageCircle },
@@ -103,19 +102,21 @@ function usePointerGaze() {
 
 type SearchSource = { title: string; url: string };
 type SearchAnswer = { answer: string; sources: SearchSource[] };
+type Turn = { question: string; answer: string; sources?: SearchSource[] };
 
 function App() {
   const [address, setAddress] = useState(() => localStorage.getItem("address") ?? defaults.address);
   const [model, setModel] = useState(() => localStorage.getItem("model") ?? defaults.model);
+  const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [readAloud, setReadAloud] = useState(() => localStorage.getItem("readAloud") !== "false");
   const [playing, setPlaying] = useState(false);
-  const [voiceAction, setVoiceAction] = useState<"preview" | "replay" | null>(null);
+  const [voiceAction, setVoiceAction] = useState<"preview" | number | null>(null);
   const voiceBusy = voiceAction !== null;
   const [voiceStatus, setVoiceStatus] = useState("");
   const [draft, setDraft] = useState("");
-  const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [sources, setSources] = useState<SearchSource[]>([]);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const latestAnswer = turns.at(-1)?.answer;
   const [searching, setSearching] = useState(false);
   const [searchKey, setSearchKey] = useState("");
   const [autoSearch, setAutoSearch] = useState(() => localStorage.getItem("autoSearch") === "true");
@@ -123,14 +124,13 @@ function App() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [turn, setTurn] = useState(0);
+  const [settingsSection, setSettingsSection] = useState<"ollama" | "voice" | "search">("ollama");
   const gaze = usePointerGaze();
   const settings = useRef<HTMLDialogElement>(null);
   const memoryDialog = useRef<HTMLDialogElement>(null);
-  const sentMessage = useRef(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
-  const waveform = useRef<HTMLCanvasElement>(null);
+  const mouth = useRef<HTMLDivElement>(null);
   const presenceStatus = useRef<HTMLSpanElement>(null);
   const eyes = useRef<HTMLDivElement>(null);
   const audioContext = useRef<AudioContext | null>(null);
@@ -141,10 +141,11 @@ function App() {
   });
   const usingMicrophone = microphone.phase !== "idle";
   const phase = usingMicrophone ? microphone.phase : playing ? "speaking" : searching ? "searching" :
-    voiceBusy ? "preparingVoice" : busy ? (answer ? "preparingVoice" : "thinking") :
-    error ? "error" : answer ? "ready" : "idle";
+    voiceBusy ? "preparingVoice" : busy ? (latestAnswer ? "preparingVoice" : "thinking") :
+    error ? "error" : latestAnswer ? "ready" : "idle";
 
   const { label: phaseLabel, icon: PhaseIcon } = phaseDisplay[phase];
+  const animationPhase = phase === "searching" ? "thinking" : phase;
 
   useEffect(() => () => {
     const context = audioContext.current;
@@ -168,19 +169,16 @@ function App() {
         [{ transform: "scaleY(1)" }, { transform: "scaleY(.13)", offset: .42 }, { transform: "scaleY(1)" }],
         { duration: 190, easing: "ease-in-out" },
       ),
-      onWaveform: (level: number | null) => {
+      onSpeechLevel: (level: number | null) => {
         presenceStatus.current?.style.setProperty("--speech-level", String(level ?? 0));
-        const canvas = waveform.current;
-        if (!canvas) return;
-        canvas.toggleAttribute("data-audible", level !== null);
-        if (level !== null) drawVoiceWaveform(canvas, level);
+        mouth.current?.style.setProperty("--speech-level", String(level ?? 0));
       },
     };
   }
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [question, answer, error]);
+  }, [turns, error]);
 
   useEffect(() => {
     localStorage.setItem("address", address);
@@ -191,11 +189,15 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    void invoke<Turn | null>("recent_turn").then((recent) => {
-      if (!active || sentMessage.current || !recent) return;
-      setQuestion(recent.question);
-      setAnswer(neutralThai(recent.answer).trim());
-    }).catch(() => {});
+    void invoke<Turn[]>("chat_history").then((history) => {
+      if (active) setTurns(history.map((turn) => ({
+        ...turn, answer: neutralThai(turn.answer).trim(),
+      })));
+    }).catch((cause) => {
+      if (active) setError(String(cause));
+    }).finally(() => {
+      if (active) setLoadingHistory(false);
+    });
     return () => { active = false; };
   }, []);
 
@@ -204,12 +206,14 @@ function App() {
     setStatus("กำลังตรวจสอบ…");
     try {
       const models = await invoke<string[]>("list_models", { address });
+      setInstalledModels(models);
       setStatus(models.includes(model.trim())
         ? `เชื่อมต่อแล้ว · ${model.trim()}`
         : models.length
-          ? `โมเดลที่มีในเครื่อง · ${models.join(", ")}`
+          ? "เชื่อมต่อแล้ว เลือกโมเดลจากรายการได้เลย"
           : "เชื่อมต่อแล้ว แต่ยังไม่มีโมเดล");
     } catch (cause) {
+      setInstalledModels([]);
       setStatus(String(cause));
     } finally {
       setChecking(false);
@@ -229,10 +233,10 @@ function App() {
     }
   }
 
-  async function replayReply() {
+  async function replayReply(answer: string, index: number) {
     if (!answer || busy || voiceBusy || usingMicrophone) return;
     const playback = preparePlayback();
-    setVoiceAction("replay");
+    setVoiceAction(index);
     setError("");
     try {
       await playVoice(answer, playback, replyAudio.current);
@@ -246,20 +250,17 @@ function App() {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || busy || voiceBusy || usingMicrophone) return;
-    sentMessage.current = true;
+    if (!text || loadingHistory || busy || voiceBusy || usingMicrophone) return;
     const playback = readAloud ? preparePlayback() : null;
     setBusy(true);
-    setTurn((previous) => previous + 1);
-    setQuestion(text);
-    setAnswer("");
-    setSources([]);
+    setTurns((previous) => [...previous, { question: text, answer: "" }]);
     replyAudio.current.clear();
     setError("");
     setVoiceStatus("");
     try {
       const provider = /^(?:ช่วย\s*)?ค้น(?:หา)?\s*(?:(?:ใน|จาก)\s*)?(google|กูเกิล|กูเกิ้ล|เว็บ|วิกิพีเดีย)\s*[:：]?\s*/iu.exec(text);
       const requestedGoogle = provider && /^(?:google|กูเกิล|กูเกิ้ล)$/iu.test(provider[1]);
+      let sources: SearchSource[] = [];
       let response = provider ? "[[SEARCH_REQUIRED]]" :
         await invoke<string>("ask", { address, model, text, allowSearch: autoSearch });
       if (response === "[[SEARCH_REQUIRED]]") {
@@ -268,15 +269,16 @@ function App() {
           const result = await invoke<SearchAnswer>("search_web", {
             address, model, text: provider ? text.slice(provider[0].length).trim() : text,
             googleKey: requestedGoogle ? searchKey : null,
+            wikipediaOnly: provider?.[1] === "วิกิพีเดีย",
           });
           response = result.answer;
-          setSources(result.sources);
+          sources = result.sources;
         } finally {
           setSearching(false);
         }
       }
       const reply = neutralThai(response).trim() || "รับทราบ";
-      setAnswer(reply);
+      setTurns((previous) => [...previous.slice(0, -1), { question: text, answer: reply, sources }]);
       setDraft("");
       if (playback) await playVoice(reply, playback, replyAudio.current);
     } catch (cause) {
@@ -294,12 +296,15 @@ function App() {
           <h1>LYLA</h1>
         </div>
         <div className="topbar-actions">
-          <button type="button" className="secondary" disabled={busy || voiceBusy || usingMicrophone}
+          <button type="button" className="secondary" disabled={loadingHistory || busy || voiceBusy || usingMicrophone}
             onClick={() => memoryDialog.current?.showModal()}>
             <BookOpen aria-hidden="true" /> ความจำ
           </button>
           <button type="button" className="secondary settings-trigger"
-            onClick={() => settings.current?.showModal()}>
+            onClick={() => {
+              settings.current?.showModal();
+              if (!checking) void checkConnection();
+            }}>
             <Settings aria-hidden="true" /> ตั้งค่า
           </button>
         </div>
@@ -309,28 +314,33 @@ function App() {
         <aside className="presence" aria-label="สถานะ LYLA">
           <div className="presence-top">
             <AudioLines aria-hidden="true" />
-            <span role="status" ref={presenceStatus} className="presence-status" data-phase={phase} title={phaseLabel}>
-              <PhaseIcon key={phase} aria-hidden="true" />
-              <span className="screen-reader-only">{phaseLabel}</span>
+            <span role="status" ref={presenceStatus} className="presence-status" data-phase={animationPhase}>
+              <PhaseIcon key={animationPhase} aria-hidden="true" />
+              <span>{phaseLabel}</span>
             </span>
           </div>
           <div className="display">
-            <div className="face" data-phase={phase} data-expression={faceExpression(phase, voiceAction === "preview" ? "" : answer)} aria-hidden="true"
+            <div className="face" data-phase={animationPhase} data-expression={faceExpression(animationPhase, voiceAction === "preview" ? "" : typeof voiceAction === "number" ? turns[voiceAction]?.answer ?? "" : latestAnswer ?? "")} aria-hidden="true"
               {...gaze}>
               <div className="gaze"><div className="eyes" ref={eyes}><span /><span /></div></div>
-              <canvas className="voice-waveform" ref={waveform} width={240} height={54} />
+              <div className="voice-mouth" ref={mouth} />
               <div className="face-signal"><span /><span /><span /><span /><span /></div>
             </div>
           </div>
           <div className="presence-bottom">
             <span title={model}>{model || "ยังไม่ได้เลือกโมเดล"}</span>
-            <Volume2 aria-hidden="true" data-muted={!readAloud} />
+            <button type="button" className="voice-toggle" aria-label="อ่านคำตอบออกเสียง"
+              aria-pressed={readAloud} title={readAloud ? "ปิดการอ่านออกเสียง" : "เปิดการอ่านออกเสียง"}
+              onClick={() => setReadAloud((enabled) => !enabled)}>
+              <Volume2 aria-hidden="true" />
+            </button>
           </div>
         </aside>
 
         <section className="chat" aria-label="แชตกับ LYLA">
           <div className="conversation" ref={transcript} role="log" aria-label="การสนทนา">
-            {!question && (
+            {loadingHistory && <p role="status">กำลังโหลดประวัติแชต…</p>}
+            {!loadingHistory && turns.length === 0 && (
               <div className="welcome">
                 <span className="welcome-icon"><Sparkles aria-hidden="true" /></span>
                 <h2>วันนี้ให้ไลล่าช่วยอะไรดี?</h2>
@@ -346,27 +356,33 @@ function App() {
                 </div>
               </div>
             )}
-            {question && <article className="message user-message" key={`question-${turn}`}><h3>เธอ</h3><p>{question}</p></article>}
-            {answer && <article className="message assistant-message" key={`answer-${turn}`}><h3>LYLA</h3><p>{answer}</p>
-              {sources.length > 0 && (
-                <div className="search-sources">
-                  <h4>แหล่งข้อมูลจากการค้น</h4>
-                  <ul>
-                    {sources.map((source) => <li key={source.url}>
-                      <button type="button" className="search-source" title={source.url}
-                        onClick={() => void invoke("open_search_source", { url: source.url })
-                          .catch((cause) => setError(String(cause)))}>
-                        <Globe aria-hidden="true" />{source.title || source.url}
-                      </button>
-                    </li>)}
-                  </ul>
-                </div>
-              )}
-              <button type="button" className="replay" onClick={replayReply}
-                disabled={busy || voiceBusy || usingMicrophone}>
-                <RotateCcw aria-hidden="true" />{voiceAction === "replay" ? "กำลังเล่นซ้ำ…" : "เล่นซ้ำ"}
-              </button>
-            </article>}
+            {turns.length > 0 && <ol className="chat-history" role="list">
+              {turns.map(({ question, answer, sources }, index) => (
+                <li key={index}>
+                  <article className="message user-message"><h3>เธอ</h3><p>{question}</p></article>
+                  {answer && <article className="message assistant-message"><h3>LYLA</h3><p>{answer}</p>
+                    {sources && sources.length > 0 && (
+                      <div className="search-sources">
+                        <h4>แหล่งข้อมูลจากการค้น</h4>
+                        <ul>
+                          {sources.map((source) => <li key={source.url}>
+                            <button type="button" className="search-source" title={source.url}
+                              onClick={() => void invoke("open_search_source", { url: source.url })
+                                .catch((cause) => setError(String(cause)))}>
+                              <Globe aria-hidden="true" />{source.title || source.url}
+                            </button>
+                          </li>)}
+                        </ul>
+                      </div>
+                    )}
+                    <button type="button" className="replay" onClick={() => void replayReply(answer, index)}
+                      disabled={busy || voiceBusy || usingMicrophone}>
+                      <RotateCcw aria-hidden="true" />{voiceAction === index ? "กำลังเล่นซ้ำ…" : "เล่นซ้ำ"}
+                    </button>
+                  </article>}
+                </li>
+              ))}
+            </ol>}
             {error && <p role="alert" className="error">{error}</p>}
           </div>
 
@@ -388,7 +404,7 @@ function App() {
                   {microphone.phase === "recording" ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
                   {microphone.phase === "recording" ? "หยุดไมค์" : "กดพูด"}
                 </button>
-                <button className="primary" disabled={busy || voiceBusy || usingMicrophone || !draft.trim()}>
+                <button className="primary" disabled={loadingHistory || busy || voiceBusy || usingMicrophone || !draft.trim()}>
                   ส่ง <ArrowUp aria-hidden="true" />
                 </button>
               </div>
@@ -399,10 +415,7 @@ function App() {
       </div>
 
       <MemoryDialog dialog={memoryDialog} onClearHistory={() => {
-        sentMessage.current = true;
-        setQuestion("");
-        setAnswer("");
-        setSources([]);
+        setTurns([]);
         setError("");
         replyAudio.current.clear();
       }} />
@@ -413,20 +426,38 @@ function App() {
           <button type="button" className="secondary icon-button" aria-label="ปิดการตั้งค่า"
             onClick={() => settings.current?.close()}><X aria-hidden="true" /></button>
         </header>
-        <fieldset disabled={checking}>
+        <nav className="settings-sections" aria-label="หมวดการตั้งค่า">
+          <button type="button" aria-pressed={settingsSection === "ollama"} onClick={() => setSettingsSection("ollama")}>Ollama</button>
+          <button type="button" aria-pressed={settingsSection === "voice"} onClick={() => setSettingsSection("voice")}>เสียง</button>
+          <button type="button" aria-pressed={settingsSection === "search"} onClick={() => setSettingsSection("search")}>ค้นเว็บ</button>
+        </nav>
+        {settingsSection === "ollama" && <fieldset disabled={checking}>
           <legend>Ollama</legend>
           <label>URL ของ Ollama
-            <input value={address} onChange={(event) => { setAddress(event.target.value); setStatus(""); }} />
+            <input value={address} onChange={(event) => {
+              setAddress(event.target.value);
+              setInstalledModels([]);
+              setStatus("");
+            }} />
           </label>
           <label>ชื่อโมเดล
             <input value={model} onChange={(event) => { setModel(event.target.value); setStatus(""); }} />
           </label>
+          {installedModels.length > 0 && <label>โมเดลที่ติดตั้งใน Ollama
+            <select value={installedModels.includes(model) ? model : ""} onChange={(event) => {
+              setModel(event.target.value);
+              setStatus(`เลือก ${event.target.value} แล้ว`);
+            }}>
+              <option value="" disabled>เลือกโมเดล</option>
+              {installedModels.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>}
           <button type="button" className="secondary" onClick={checkConnection}>
             <Plug aria-hidden="true" />ทดสอบการเชื่อมต่อ
           </button>
           {status && <p role="status">{status}</p>}
-        </fieldset>
-        <fieldset>
+        </fieldset>}
+        {settingsSection === "search" && <fieldset>
           <legend>ค้นข้อมูลภายนอก</legend>
           <label>Serper API key สำหรับ Google (ไม่บังคับ)
             <input type="password" value={searchKey} autoComplete="off"
@@ -437,9 +468,9 @@ function App() {
               onChange={(event) => setAutoSearch(event.target.checked)} />
             ค้นอัตโนมัติเมื่อไม่แน่ใจ
           </label>
-          <p className="memory-hint">พิมพ์ “ค้นเว็บ …” เพื่อค้นวิกิพีเดียฟรี แอปส่งเฉพาะคำค้นปัจจุบัน เปิดค้นอัตโนมัติได้โดยไม่ต้องมีคีย์</p>
-        </fieldset>
-        <fieldset>
+          <p className="memory-hint">พิมพ์ “ค้นเว็บ …” เพื่อค้นเว็บไซต์ทั่วไปด้วย Brave Search Lyla ใช้แชตล่าสุดช่วยเติมหัวข้อให้คำค้น แล้วส่งเฉพาะคำค้นที่สร้างขึ้นไปยัง Brave Search หรือ Bing เมื่อใช้แหล่งค้นสำรอง</p>
+        </fieldset>}
+        {settingsSection === "voice" && <fieldset>
           <legend>เสียงของ LYLA</legend>
           <label className="checkbox"><input type="checkbox" checked={readAloud}
             onChange={(event) => setReadAloud(event.target.checked)} /> อ่านคำตอบออกเสียง</label>
@@ -447,7 +478,7 @@ function App() {
             <Volume2 aria-hidden="true" />{voiceAction === "preview" ? "กำลังเล่นตัวอย่าง…" : "ลองฟังเสียง LYLA"}
           </button>
           {voiceStatus && <p role="status">{voiceStatus}</p>}
-        </fieldset>
+        </fieldset>}
       </dialog>
     </main>
   );

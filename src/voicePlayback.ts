@@ -8,7 +8,7 @@ type Playback = {
   model: string;
   onPlaying: (playing: boolean) => void;
   onBlink: () => void;
-  onWaveform: (level: number | null) => void;
+  onSpeechLevel: (level: number | null) => void;
 };
 
 export async function playVoice(text: string, playback: Playback, clips?: Map<string, ArrayBuffer>) {
@@ -22,7 +22,7 @@ export async function playVoice(text: string, playback: Playback, clips?: Map<st
   await playAudio(wav, playback);
 }
 
-async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWaveform }: Playback) {
+async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onSpeechLevel }: Playback) {
   const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
   const audio = new Audio();
   let source: MediaElementAudioSourceNode | undefined;
@@ -36,7 +36,7 @@ async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWave
     frame = undefined;
     quietSince = undefined;
     onPlaying(false);
-    onWaveform(null);
+    onSpeechLevel(null);
   }
 
   function startMeter() {
@@ -58,7 +58,7 @@ async function playAudio(wav: ArrayBuffer, { context, onPlaying, onBlink, onWave
       const audible = data.some((value) => Math.abs(value - 128) > 5);
       soundStarted ||= audible;
       if (soundStarted) {
-        onWaveform(reducedMotion ? 0 : level);
+        onSpeechLevel(reducedMotion ? 0 : level);
         if (reducedMotion) {
           frame = undefined;
           return;

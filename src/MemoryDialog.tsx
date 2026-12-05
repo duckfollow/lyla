@@ -3,7 +3,6 @@ import { Plus, Trash2, X } from "lucide-react";
 import { useState, type FormEvent, type RefObject } from "react";
 
 type Memory = { id: number; text: string };
-export type Turn = { question: string; answer: string };
 
 export function MemoryDialog({ dialog, onClearHistory }: {
   dialog: RefObject<HTMLDialogElement | null>;
@@ -78,11 +77,11 @@ export function MemoryDialog({ dialog, onClearHistory }: {
               await invoke("clear_recent");
               onClearHistory();
               setConfirmClear(false);
-            }, "ล้างแชตล่าสุดแล้ว")}>ยืนยันล้างแชต</button>
+            }, "ล้างแชตแล้ว")}>ยืนยันล้างแชต</button>
           </div>
         ) : (
           <button type="button" className="secondary" disabled={pending} onClick={() => setConfirmClear(true)}>
-            <Trash2 aria-hidden="true" />ล้างแชตล่าสุด
+            <Trash2 aria-hidden="true" />ล้างแชต
           </button>
         )}
       </footer>

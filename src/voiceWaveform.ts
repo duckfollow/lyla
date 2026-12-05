@@ -10,21 +10,3 @@ export function smoothVoiceLevel(samples: Uint8Array, current: number, elapsed: 
   const blend = 1 - Math.exp(-elapsed / responseTime);
   return current + (target - current) * blend;
 }
-
-export function drawVoiceWaveform(canvas: HTMLCanvasElement | null, level: number) {
-  const context = canvas?.getContext("2d");
-  if (!canvas || !context) return;
-
-  const { width, height } = canvas;
-  const center = height / 2;
-  const halfLength = width * (0.19 + 0.19 * level);
-
-  context.clearRect(0, 0, width, height);
-  context.strokeStyle = "#d4f68b";
-  context.lineWidth = 10;
-  context.lineCap = "round";
-  context.beginPath();
-  context.moveTo(width / 2 - halfLength, center);
-  context.lineTo(width / 2 + halfLength, center);
-  context.stroke();
-}
