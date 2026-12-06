@@ -77,11 +77,11 @@ export function MemoryDialog({ dialog, onClearHistory }: {
               await invoke("clear_recent");
               onClearHistory();
               setConfirmClear(false);
-            }, "ล้างแชตแล้ว")}>ยืนยันล้างแชต</button>
+            }, "ล้างประวัติแล้ว")}>ยืนยันล้างประวัติ</button>
           </div>
         ) : (
           <button type="button" className="secondary" disabled={pending} onClick={() => setConfirmClear(true)}>
-            <Trash2 aria-hidden="true" />ล้างแชต
+            <Trash2 aria-hidden="true" />ล้างประวัติ
           </button>
         )}
       </footer>

@@ -1,4 +1,7 @@
+mod agenda;
+mod menu_face;
 mod memory;
+mod system_status;
 mod transcription;
 mod web_search;
 
@@ -94,6 +97,13 @@ async fn list_models(
     Ok(tags.models.into_iter().map(|model| model.name).collect())
 }
 
+fn emit_request_stage(app: &tauri::AppHandle, trace_id: Option<u32>, stage: &'static str) {
+    if let Some(id) = trace_id {
+        use tauri::Emitter;
+        let _ = app.emit_to("main", "lyla-request-stage", serde_json::json!({ "id": id, "stage": stage }));
+    }
+}
+
 #[tauri::command]
 async fn ask(
     app: tauri::AppHandle,
@@ -102,14 +112,25 @@ async fn ask(
     model: String,
     text: String,
     allow_search: Option<bool>,
+    trace_id: Option<u32>,
 ) -> Result<String, String> {
     let question = text.trim();
     if question.is_empty() {
         return Err("กรอกข้อความก่อนส่ง".into());
     }
+    if !question.starts_with("จำไว้ว่า") && !question.starts_with("ลืมเรื่อง") {
+        if let Some(request) = system_status::request(question) {
+            emit_request_stage(&app, trace_id, "system");
+            let revision = memory::history_revision(&memory::open(&app)?)?;
+            let answer = system_status::report(request).await;
+            memory::save_turn(&mut memory::open(&app)?, revision, question, &answer)?;
+            return Ok(answer);
+        }
+    }
     let (recent, older, mut saved, revision) = {
         let database = memory::open(&app)?;
         if let Some(note) = question.strip_prefix("จำไว้ว่า") {
+            emit_request_stage(&app, trace_id, "memory");
             return Ok(if memory::remember(&database, note)? {
                 "ฉันจำไว้แล้วนะ"
             } else {
@@ -119,6 +140,7 @@ async fn ask(
         }
         if question.trim_end_matches(['?', '？']) == "จำอะไรเกี่ยวกับฉันไว้บ้าง"
         {
+            emit_request_stage(&app, trace_id, "memory");
             let notes = memory::memories(&database)?;
             return Ok(if notes.is_empty() {
                 "ยังไม่มีความจำที่บันทึกไว้".into()
@@ -131,6 +153,7 @@ async fn ask(
             });
         }
         if let Some(note) = question.strip_prefix("ลืมเรื่อง") {
+            emit_request_stage(&app, trace_id, "memory");
             return Ok(if memory::forget(&database, note)? {
                 "ฉันลบความจำรายการนั้นแล้ว"
             } else {
@@ -206,6 +229,7 @@ async fn ask(
         role: "user",
         content: question,
     });
+    emit_request_stage(&app, trace_id, "model");
     let mut answer = send_chat(
         &client,
         url.clone(),
@@ -510,6 +534,119 @@ async fn thai_pronunciations(
     Ok(readings)
 }
 
+#[derive(Default)]
+struct FloatingWindow(std::sync::Mutex<Option<tauri::PhysicalSize<u32>>>);
+
+const FLOATING_SIZE: (u32, u32) = (92, 58);
+
+#[tauri::command]
+async fn enter_floating(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, FloatingWindow>,
+) -> Result<(), String> {
+    let restore = async {
+        if window.is_fullscreen()? {
+            window.set_fullscreen(false)?;
+            // macOS animates the Space change after the fullscreen request returns.
+            #[cfg(target_os = "macos")]
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            while window.is_fullscreen()? {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        if window.is_maximized()? {
+            window.unmaximize()?;
+            while window.is_maximized()? {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        Ok::<(), tauri::Error>(())
+    };
+    timeout(Duration::from_secs(5), restore)
+        .await
+        .map_err(|_| "หน้าต่างยังเปลี่ยนโหมดไม่เสร็จ ลองเปิดโหมดลอยอีกครั้ง")?
+        .map_err(|error| format!("เตรียมหน้าต่างสำหรับโหมดลอยไม่ได้: {error}"))?;
+
+    set_floating(window, state, true)
+}
+
+fn set_floating(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, FloatingWindow>,
+    floating: bool,
+) -> Result<(), String> {
+    use tauri::{window::Color, LogicalSize, PhysicalPosition};
+
+    const WINDOW_BACKGROUND: Color = Color(239, 237, 247, 255);
+    const FLOATING_BACKGROUND: Color = Color(0, 0, 0, 0);
+
+    let mut restore_size = state.0.lock().map_err(|error| error.to_string())?;
+    if floating == restore_size.is_some() {
+        return Ok(());
+    }
+    const MIN_FLOATING_MARGIN: f64 = 16.0;
+    const FLOATING_RIGHT_INSET: f64 = 0.08;
+    const FLOATING_BOTTOM_INSET: f64 = 0.20;
+    let floating_size = LogicalSize::new(FLOATING_SIZE.0, FLOATING_SIZE.1);
+    let previous = window.inner_size().map_err(|error| error.to_string())?;
+    let previous_position = window.outer_position().ok();
+    let change = || -> tauri::Result<()> {
+        if let Some(size) = *restore_size {
+            window.set_background_color(Some(WINDOW_BACKGROUND))?;
+            window.set_decorations(true)?;
+            window.set_shadow(true)?;
+            window.set_min_size(Some(LogicalSize::new(420, 500)))?;
+            window.set_size(size)?;
+            window.set_always_on_top(false)?;
+            window.center()?;
+        } else {
+            let monitor = window.current_monitor()?
+                .or_else(|| window.primary_monitor().ok().flatten());
+            window.set_decorations(false)?;
+            window.set_background_color(Some(FLOATING_BACKGROUND))?;
+            window.set_shadow(false)?;
+            window.set_min_size(Some(floating_size))?;
+            window.set_size(floating_size)?;
+            if let Some(monitor) = monitor {
+                let area = monitor.work_area();
+                let scale = monitor.scale_factor();
+                let size = floating_size.to_physical::<u32>(scale);
+                let offset = |available: u32, window: u32, inset: f64| {
+                    let margin = (f64::from(available) * inset)
+                        .max(MIN_FLOATING_MARGIN * scale)
+                        .round() as u32;
+                    available.saturating_sub(window.saturating_add(margin)) as i32
+                };
+                window.set_position(PhysicalPosition::new(
+                    area.position.x.saturating_add(offset(area.size.width, size.width, FLOATING_RIGHT_INSET)),
+                    area.position.y.saturating_add(offset(area.size.height, size.height, FLOATING_BOTTOM_INSET)),
+                ))?;
+            }
+            window.set_always_on_top(true)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = change() {
+        let (width, height) = if floating { (420, 500) } else { FLOATING_SIZE };
+        let _ = window.set_decorations(floating);
+        let _ = window.set_background_color(Some(if floating {
+            WINDOW_BACKGROUND
+        } else {
+            FLOATING_BACKGROUND
+        }));
+        let _ = window.set_shadow(floating);
+        let _ = window.set_min_size(Some(LogicalSize::new(width, height)));
+        let _ = window.set_size(previous);
+        if let Some(position) = previous_position {
+            let _ = window.set_position(position);
+        }
+        let _ = window.set_always_on_top(!floating);
+        return Err(format!("สลับโหมดหน้าต่างไม่ได้: {error}"));
+    }
+    *restore_size = floating.then_some(previous);
+    Ok(())
+}
+
 fn main() {
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -517,7 +654,58 @@ fn main() {
         .expect("failed to initialize Ollama HTTP client");
     tauri::Builder::default()
         .manage(client)
+        .manage(FloatingWindow::default())
+        .manage(menu_face::MenuFace::default())
+        .setup(|app| {
+            use tauri::{tray::TrayIconBuilder, Emitter};
+            let items = menu_face::TrayItems::new(app.handle())?;
+            TrayIconBuilder::with_id("lyla")
+                .icon(menu_face::icon(menu_face::Phase::Idle, 0, false))
+                .icon_as_template(false)
+                .tooltip("LYLA · พร้อมคุย")
+                .menu(&items.menu)
+                .on_menu_event(|app, event| {
+                    let Some(window) = app.get_webview_window("main") else { return };
+                    match event.id().as_ref() {
+                        "talk" => {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(message) = enter_floating(window.clone(), app.state()).await {
+                                    let _ = window.emit("lyla-tray-error", message);
+                                    return;
+                                }
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                                let _ = window.emit("lyla-tray-action", "talk");
+                            });
+                        }
+                        "send-talk" => { let _ = window.emit("lyla-tray-action", "send"); }
+                        "open-chat" | "edit-talk" => {
+                            if set_floating(window.clone(), app.state(), false).is_err() { return; }
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                            let _ = window.emit("lyla-tray-action", "open");
+                        }
+                        _ => {}
+                    }
+                })
+                .build(app)?;
+            menu_face::animate(app.handle().clone(), items);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            enter_floating,
+            agenda::agenda_items,
+            agenda::agenda_calendar,
+            agenda::save_agenda_item,
+            agenda::save_agenda_batch,
+            agenda::set_agenda_done,
+            agenda::agenda_command,
+            agenda::agenda_startup_summary,
+            system_status::system_snapshot,
+            menu_face::set_menu_face,
             list_models,
             ask,
             web_search::search_web,
@@ -525,7 +713,8 @@ fn main() {
             memory::list_memories,
             memory::remember_memory,
             memory::delete_memory,
-            memory::chat_history,
+            memory::action_history,
+            memory::save_action_history,
             memory::clear_recent,
             vachana_audio,
             thai_pronunciations,

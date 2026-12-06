@@ -6,6 +6,9 @@ use tauri::{
 };
 use tokio::{process::Command, time::timeout};
 
+const THAI_CONTEXT: &str =
+    "ไลล่า ช่วยเพิ่มนัดในปฏิทิน วันศุกร์บ่ายสองครึ่ง วันที่ 11 ธันวาคม งานมอเตอร์โชว์ วันนี้ พรุ่งนี้ แรม แบตเตอรี่";
+
 #[tauri::command]
 pub async fn microphone_permission() -> Result<bool, String> {
     #[cfg(target_os = "macos")]
@@ -24,10 +27,17 @@ pub async fn microphone_permission() -> Result<bool, String> {
                 AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &callback);
             }
         }
-        receive
+        let granted = receive
             .recv()
             .await
-            .ok_or_else(|| "macOS ไม่ส่งผลการขอสิทธิ์ไมโครโฟนกลับมา".into())
+            .ok_or("macOS ไม่ส่งผลการขอสิทธิ์ไมโครโฟนกลับมา")?;
+        if granted {
+            return Ok(true);
+        }
+        if cfg!(debug_assertions) {
+            return Err("macOS ปฏิเสธไมค์สำหรับ LYLA รุ่นพัฒนา ลองเปิด LYLA.app โดยตรงจาก Finder แล้วกดคุยอีกครั้ง".into());
+        }
+        Err("macOS ปฏิเสธไมค์สำหรับ LYLA.app ที่เปิดอยู่ ตรวจสิทธิ์ของแอปนี้ที่ System Settings → Privacy & Security → Microphone".into())
     }
     #[cfg(not(target_os = "macos"))]
     Ok(true)
@@ -42,18 +52,22 @@ pub async fn transcribe(app: tauri::AppHandle, request: Request<'_>) -> Result<S
         return Err("ไม่มีเสียงบันทึก หรือไฟล์เสียงใหญ่เกินไป".into());
     }
 
-    let model = app
+    let models = app
         .path()
         .app_data_dir()
         .map_err(|_| "เปิดโฟลเดอร์ข้อมูลของ LYLA ไม่ได้")?
-        .join("whisper/ggml-base.bin");
+        .join("whisper");
+    let model = ["ggml-small-q5_1.bin", "ggml-base.bin"]
+        .map(|name| models.join(name))
+        .into_iter()
+        .find(|model| model.is_file());
     let executable = [
         "/opt/homebrew/bin/whisper-cli",
         "/usr/local/bin/whisper-cli",
     ]
     .into_iter()
     .find(|path| Path::new(path).is_file());
-    let Some(executable) = executable.filter(|_| model.is_file()) else {
+    let (Some(executable), Some(model)) = (executable, model) else {
         return Err("ยังไม่ได้ติดตั้งระบบถอดเสียง รัน sh scripts/setup-microphone.sh".into());
     };
 
@@ -81,6 +95,8 @@ pub async fn transcribe(app: tauri::AppHandle, request: Request<'_>) -> Result<S
         Command::new(executable)
             .arg("-m")
             .arg(model)
+            .arg("--prompt")
+            .arg(THAI_CONTEXT)
             .args(["-l", "th", "-np", "-otxt", "-of"])
             .arg(&result)
             .arg("-f")

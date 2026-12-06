@@ -39,9 +39,7 @@ export function useMicrophone(onTranscript: (text: string) => void) {
       if (!navigator.mediaDevices || !globalThis.MediaRecorder?.isTypeSupported("audio/mp4")) {
         throw new Error("หน้าต่างนี้ไม่รองรับการบันทึกเสียง เปิด LYLA.app บน Mac");
       }
-      if (!await invoke<boolean>("microphone_permission")) {
-        throw new DOMException("ไม่ได้รับสิทธิ์ไมโครโฟน", "NotAllowedError");
-      }
+      await invoke<boolean>("microphone_permission");
       if (!active.current) return;
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
       if (!active.current) {
@@ -52,6 +50,9 @@ export function useMicrophone(onTranscript: (text: string) => void) {
       const chunks: Blob[] = [];
       let recordingFailed = false;
 
+      current.onstart = () => {
+        if (active.current) setPhase("recording");
+      };
       current.ondataavailable = ({ data }) => {
         if (data.size) chunks.push(data);
       };
@@ -85,12 +86,11 @@ export function useMicrophone(onTranscript: (text: string) => void) {
       limit.current = window.setTimeout(() => {
         if (current.state === "recording") current.stop();
       }, 30_000);
-      setPhase("recording");
     } catch (cause) {
       stream?.getTracks().forEach((track) => track.stop());
       if (!active.current) return;
       setError(cause instanceof DOMException && cause.name === "NotAllowedError"
-        ? "อนุญาตไมโครโฟนให้ LYLA ใน System Settings → Privacy & Security → Microphone"
+        ? "macOS อนุญาตไมค์แล้ว แต่หน้าต่าง LYLA เปิดไมค์ไม่ได้ ลองกดพูดในหน้าแชตอีกครั้ง"
         : String(cause));
       setPhase("idle");
     }
