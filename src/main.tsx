@@ -176,6 +176,8 @@ function App() {
   const latestAnswer = pendingReply?.answer || history.find((entry) => entry.answer)?.answer;
   const [searching, setSearching] = useState(false);
   const [searchKey, setSearchKey] = useState("");
+  const [pedworkEndpoint, setPedworkEndpoint] = useState(() => localStorage.getItem("pedworkEndpoint") ?? "");
+  const [pedworkKey, setPedworkKey] = useState("");
   const [autoSearch, setAutoSearch] = useState(() => localStorage.getItem("autoSearch") === "true");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -383,7 +385,8 @@ function App() {
     localStorage.setItem("model", model);
     localStorage.setItem("readAloud", String(readAloud));
     localStorage.setItem("autoSearch", String(autoSearch));
-  }, [address, model, readAloud, autoSearch]);
+    localStorage.setItem("pedworkEndpoint", pedworkEndpoint.trim());
+  }, [address, model, readAloud, autoSearch, pedworkEndpoint]);
 
   useEffect(() => {
     let active = true;
@@ -488,6 +491,9 @@ function App() {
             address, model, text: provider ? text.slice(provider[0].length).trim() : text,
             googleKey: requestedGoogle ? searchKey : null,
             wikipediaOnly: provider?.[1] === "วิกิพีเดีย",
+            pedwork: pedworkEndpoint.trim() || pedworkKey.trim()
+              ? { endpoint: pedworkEndpoint.trim(), key: pedworkKey.trim() }
+              : null,
           });
           response = result.answer;
           sources = result.sources;
@@ -824,6 +830,15 @@ function App() {
         </fieldset>}
         {settingsSection === "search" && <fieldset>
           <legend>ค้นข้อมูลภายนอก</legend>
+          <label>URL ของ Pedwork Search API
+            <input type="url" value={pedworkEndpoint} placeholder="https://example.com/api/search"
+              onChange={(event) => setPedworkEndpoint(event.target.value)} />
+          </label>
+          <label>Pedwork API key
+            <input type="password" value={pedworkKey} autoComplete="off"
+              onChange={(event) => setPedworkKey(event.target.value)} />
+          </label>
+          <p className="memory-hint">LYLA จำ URL และเก็บคีย์ไว้จนปิดแอป</p>
           <label>Serper API key สำหรับ Google (ไม่บังคับ)
             <input type="password" value={searchKey} autoComplete="off"
               onChange={(event) => setSearchKey(event.target.value)} />
@@ -833,7 +848,7 @@ function App() {
               onChange={(event) => setAutoSearch(event.target.checked)} />
             ค้นอัตโนมัติเมื่อไม่แน่ใจ
           </label>
-          <p className="memory-hint">พิมพ์ “ค้นเว็บ …” เพื่อค้นเว็บไซต์ทั่วไปด้วย Brave Search Lyla ใช้แชตล่าสุดช่วยเติมหัวข้อให้คำค้น แล้วส่งเฉพาะคำค้นที่สร้างขึ้นไปยัง Brave Search หรือ Bing เมื่อใช้แหล่งค้นสำรอง</p>
+          <p className="memory-hint">พิมพ์ “ค้นเว็บ …” เพื่อค้นผ่าน Pedwork เมื่อตั้ง URL และคีย์ไว้ หากเว้นทั้งสองช่องไว้ LYLA จะค้นผ่าน Brave หรือ Bing โดยตรง</p>
         </fieldset>}
         {settingsSection === "voice" && <fieldset>
           <legend>เสียงของ LYLA</legend>

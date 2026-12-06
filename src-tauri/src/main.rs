@@ -289,11 +289,20 @@ fn search_signal_reply(answer: &str, allow_search: bool) -> Option<&'static str>
         .unwrap_or(answer)
         .trim_start_matches(|c: char| c.is_whitespace() || c == ',');
     let answer = answer.strip_prefix("ฉัน").unwrap_or(answer).trim_start();
-    (allow_search
-        && ["ไม่มีข้อมูล", "ยังไม่มีข้อมูล", "ไม่พบข้อมูล", "ยังไม่พบข้อมูล"]
+    let lacks_information = |text: &str| {
+        ["ไม่มีข้อมูล", "ยังไม่มีข้อมูล", "ไม่พบข้อมูล", "ยังไม่พบข้อมูล"]
             .iter()
-            .any(|prefix| answer.starts_with(prefix)))
-    .then_some(web_search::SEARCH_REQUIRED)
+            .any(|prefix| text.starts_with(prefix))
+    };
+    let lookup_failed = ["ไม่สามารถค้น", "ยังไม่สามารถค้น", "ค้นหาไม่พบ"]
+        .iter()
+        .any(|prefix| answer.starts_with(prefix))
+        && ["เนื่องจาก", "เพราะ"]
+            .iter()
+            .filter_map(|reason| answer.split_once(reason).map(|(_, text)| text.trim_start()))
+            .any(lacks_information);
+    (allow_search && (lacks_information(answer) || lookup_failed))
+        .then_some(web_search::SEARCH_REQUIRED)
 }
 
 #[test]
@@ -309,8 +318,11 @@ fn detects_search_signal_inside_a_chat_reply() {
 
 #[test]
 fn searches_when_chat_says_it_has_no_information() {
-    for reply in ["ไม่มีข้อมูล", "ขอโทษค่ะ ฉันยังไม่มีข้อมูลคะแนนลิเวอร์พูลปี 2026"]
-    {
+    for reply in [
+        "ไม่มีข้อมูล",
+        "ขอโทษค่ะ ฉันยังไม่มีข้อมูลคะแนนลิเวอร์พูลปี 2026",
+        r#"ฉันไม่สามารถค้นหาเนื้อเพลง "วาฬเกยตื้น" ได้ เนื่องจากไม่มีข้อมูลเกี่ยวกับเพลงนี้ในฐานข้อมูลของฉัน"#,
+    ] {
         assert_eq!(
             search_signal_reply(reply, true),
             Some(web_search::SEARCH_REQUIRED)
@@ -319,6 +331,10 @@ fn searches_when_chat_says_it_has_no_information() {
     }
     assert_eq!(
         search_signal_reply("ใช้ข้อความ ‘ไม่มีข้อมูล’ เมื่อช่องว่าง", true),
+        None
+    );
+    assert_eq!(
+        search_signal_reply("ฉันไม่สามารถค้นหาข้อมูลส่วนตัวได้ เพราะเป็นข้อมูลส่วนบุคคล", true),
         None
     );
 }

@@ -1,6 +1,9 @@
 mod lottery;
 
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::IpAddr,
+    time::{Duration, Instant},
+};
 
 use reqwest::{header, Client, Url};
 use scraper::{ElementRef, Html, Selector};
@@ -22,6 +25,17 @@ struct Snippet {
     link: String,
     #[serde(default)]
     snippet: String,
+}
+
+#[derive(Deserialize)]
+pub struct PedworkSearch {
+    endpoint: String,
+    key: String,
+}
+
+#[derive(Deserialize)]
+struct PedworkResults {
+    results: Vec<Snippet>,
 }
 
 #[derive(Clone, Serialize)]
@@ -345,6 +359,119 @@ async fn public_web_search(client: &Client, question: &str) -> Result<Vec<Snippe
     }
 }
 
+fn pedwork_endpoint(value: &str) -> Option<Url> {
+    let mut url = Url::parse(value.trim()).ok()?;
+    let loopback_http = url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let valid = (url.scheme() == "https" || loopback_http)
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/api/search"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !valid {
+        return None;
+    }
+    if url.host_str() == Some("pedwork.co") && url.port().is_none() {
+        url.set_host(Some("www.pedwork.co")).ok()?;
+    }
+    Some(url)
+}
+
+async fn general_search(
+    client: &Client,
+    query: &str,
+    pedwork: Option<&PedworkSearch>,
+) -> Result<Vec<Snippet>, String> {
+    let Some(config) = pedwork else {
+        return public_web_search(client, query).await;
+    };
+    let url = pedwork_endpoint(&config.endpoint)
+        .ok_or("เปิดตั้งค่า → ค้นเว็บ แล้วใส่ URL ของ Pedwork ที่ลงท้ายด้วย /api/search")?;
+    let key = config.key.trim();
+    if key.is_empty() {
+        return Err("เปิดตั้งค่า → ค้นเว็บ แล้วใส่ Pedwork API key".into());
+    }
+
+    let started_at = Instant::now();
+    let response = client
+        .get(url)
+        .bearer_auth(key)
+        .query(&[("q", query)])
+        .timeout(Duration::from_secs(18))
+        .send()
+        .await
+        .map_err(|error| {
+            let failure = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connection"
+            } else {
+                "request_failed"
+            };
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "pedwork.search",
+                    "error": failure,
+                    "durationMs": started_at.elapsed().as_millis(),
+                })
+            );
+            "ติดต่อ API ค้นหาของ Pedwork ไม่ได้"
+        })?;
+    let status = response.status().as_u16();
+    let request_id = response
+        .headers()
+        .get("x-pedwork-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            value.len() == 36
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        })
+        .map(str::to_owned);
+    let log_response = |error: Option<&str>, result_count: Option<usize>| {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "pedwork.search",
+                "requestId": request_id,
+                "status": status,
+                "error": error,
+                "resultCount": result_count,
+                "durationMs": started_at.elapsed().as_millis(),
+            })
+        );
+    };
+    if status != 200 {
+        log_response(Some("http_error"), None);
+    }
+    match status {
+        200 => (),
+        300..=399 => {
+            return Err(
+                "URL ของ Pedwork เปลี่ยนเส้นทาง ให้ใส่ URL ปลายทางที่ลงท้ายด้วย /api/search ในตั้งค่า → ค้นเว็บ"
+                    .into(),
+            )
+        }
+        400 => return Err("Pedwork ไม่รับคำค้นนี้ ลองใช้คำค้นสั้นลง".into()),
+        401 | 403 => return Err("Pedwork ไม่ยอมรับ API key ลองตรวจในตั้งค่า".into()),
+        404 => return Err("ไม่พบ API ค้นหาของ Pedwork ลองตรวจ URL และการ deploy".into()),
+        429 => return Err("Pedwork จำกัดการค้นชั่วคราว ลองใหม่ภายหลัง".into()),
+        502 => return Err("Pedwork ติดต่อผู้ให้บริการค้นหาไม่ได้ (HTTP 502) ลองใหม่ภายหลัง".into()),
+        503 => return Err("Pedwork ยังไม่พร้อม ลองตรวจ PEDWORK_SEARCH_API_KEY บนเซิร์ฟเวอร์".into()),
+        status => return Err(format!("Pedwork ค้นเว็บไม่สำเร็จ (HTTP {status})")),
+    }
+    let result: PedworkResults = response.json().await.map_err(|_| {
+        log_response(Some("invalid_response"), None);
+        "อ่านผลค้นจาก Pedwork ไม่ได้"
+    })?;
+    log_response(None, Some(result.results.len()));
+    Ok(result.results)
+}
+
 #[derive(Deserialize)]
 struct WikipediaResponse {
     query: Option<WikipediaQuery>,
@@ -504,6 +631,7 @@ pub async fn search_web(
     text: String,
     google_key: Option<String>,
     wikipedia_only: Option<bool>,
+    pedwork: Option<PedworkSearch>,
 ) -> Result<SearchAnswer, String> {
     let question = text.trim();
     if question.is_empty() || question.chars().count() > 500 {
@@ -526,6 +654,7 @@ pub async fn search_web(
     };
     if google_key.is_none()
         && !wikipedia_only.unwrap_or(false)
+        && pedwork.is_none()
         && is_dated_lottery_request(question)
     {
         if let Some(result) = lottery::search_draw(question).await {
@@ -580,7 +709,7 @@ pub async fn search_web(
             (Err(error), Err(_)) => return Err(error),
         }
     } else {
-        public_web_search(&client, query).await?
+        general_search(&client, query, pedwork.as_ref()).await?
     };
     let mut snippets = usable_snippets(results);
     let mut result = summarize_search(
@@ -607,7 +736,7 @@ pub async fn search_web(
                 .and_then(valid_search_query)
                 .filter(|draft| *draft != query)
             {
-                if let Ok(results) = public_web_search(&client, alternative).await {
+                if let Ok(results) = general_search(&client, alternative, pedwork.as_ref()).await {
                     let mut alternative_snippets = usable_snippets(results);
                     if !alternative_snippets.is_empty() {
                         retry_query = alternative.to_owned();
@@ -788,6 +917,80 @@ pub async fn open_search_source(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pedwork_requires_https_except_for_local_testing() {
+        assert!(pedwork_endpoint("https://example.com/api/search").is_some());
+        assert!(pedwork_endpoint("http://127.0.0.1:3002/api/search").is_some());
+        assert!(pedwork_endpoint("http://example.com/api/search").is_none());
+        assert!(pedwork_endpoint("https://example.com/api/search?token=key").is_none());
+        assert!(pedwork_endpoint("https://user@example.com/api/search").is_none());
+    }
+
+    #[test]
+    fn pedwork_uses_the_canonical_host_without_following_redirects() {
+        let endpoint = pedwork_endpoint("https://pedwork.co/api/search").unwrap();
+        assert_eq!(endpoint.as_str(), "https://www.pedwork.co/api/search");
+        let custom = pedwork_endpoint("https://pedwork.co:8443/api/search").unwrap();
+        assert_eq!(custom.as_str(), "https://pedwork.co:8443/api/search");
+    }
+
+    #[tokio::test]
+    async fn pedwork_sends_bearer_token_and_decodes_search_results() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = PedworkSearch {
+            endpoint: format!("http://{}/api/search", listener.local_addr().unwrap()),
+            key: "test-key".into(),
+        };
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            let target = line.split_whitespace().nth(1).unwrap();
+            let url = Url::parse(&format!("http://localhost{target}")).unwrap();
+            assert_eq!(url.path(), "/api/search");
+            assert_eq!(
+                url.query_pairs().collect::<Vec<_>>(),
+                [("q".into(), "กรุงเทพ & BTS".into())]
+            );
+            let mut authorized = false;
+            loop {
+                line.clear();
+                let count = socket.read_line(&mut line).await.unwrap();
+                if count == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    authorized |= name.eq_ignore_ascii_case("authorization")
+                        && value.trim() == "Bearer test-key";
+                }
+            }
+            assert!(authorized);
+            let body = r#"{"provider":"bing","results":[{"title":"Bangkok","link":"https://example.org","snippet":"Example"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        });
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let results = general_search(&client, "กรุงเทพ & BTS", Some(&config))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].link, "https://example.org");
+    }
 
     #[test]
     fn lottery_summary_requires_winning_number_from_evidence() {
